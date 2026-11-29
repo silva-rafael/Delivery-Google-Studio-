@@ -1,0 +1,6 @@
+{
+  "name": "Brasa & Pão — Cardápio Online e Painel do Lojista",
+  "description": "Cardápio digital para lanchonetes com pedidos diretos no WhatsApp e painel administrativo em tempo real para o lojista.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

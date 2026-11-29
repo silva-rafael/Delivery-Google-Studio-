@@ -1,0 +1,330 @@
+{
+  "entities": {
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Public storefront and WhatsApp ordering configuration for the lanchonete.",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the lanchonete."
+        },
+        "tagline": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140,
+          "description": "Short subtitle shown in the hero section."
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 15,
+          "pattern": "^[0-9]{10,15}$",
+          "description": "Owner WhatsApp number with country and area code (digits only, e.g. 5511999999999)."
+        },
+        "isOpen": {
+          "type": "boolean",
+          "description": "Whether the kitchen is currently accepting new orders."
+        },
+        "openingHours": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Store operating hours summary."
+        },
+        "address": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 180,
+          "description": "Physical store street address for pickup."
+        },
+        "deliveryFee": {
+          "type": "number",
+          "description": "Flat delivery fee in BRL."
+        },
+        "estimatedTime": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50,
+          "description": "Estimated preparation and delivery time window."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "storeName",
+        "tagline",
+        "whatsappNumber",
+        "isOpen",
+        "openingHours",
+        "address",
+        "deliveryFee",
+        "estimatedTime",
+        "updatedAt"
+      ]
+    },
+    "MenuCategory": {
+      "title": "MenuCategory",
+      "description": "Menu category used to group items on the customer storefront (e.g. Lanches, Bebidas, Porções).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50,
+          "description": "Category display name."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional short subtitle shown under the category heading."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Display ordering priority for category sections."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this category is visible on the public menu."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["name", "description", "sortOrder", "active", "updatedAt"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "A burger, combo, side dish, beverage, or dessert item belonging to a MenuCategory, with customizable options.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Item title."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 280,
+          "description": "Ingredients and preparation summary."
+        },
+        "price": {
+          "type": "number",
+          "description": "Base price in BRL."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document ID of the parent MenuCategory."
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Local asset path or empty string for typographic/SVG card."
+        },
+        "available": {
+          "type": "boolean",
+          "description": "Whether item is active on the public menu."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether item is highlighted as a house favorite."
+        },
+        "prepTimeMinutes": {
+          "type": "number",
+          "description": "Estimated kitchen preparation time in minutes."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Display ordering priority within its category."
+        },
+        "options": {
+          "type": "array",
+          "description": "Selectable item modifications and add-ons (max 20), each with id, label, and priceDelta."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last modification."
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "price",
+        "category",
+        "imageUrl",
+        "available",
+        "featured",
+        "prepTimeMinutes",
+        "sortOrder",
+        "options",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order submitted through the online menu and dispatched via WhatsApp.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20,
+          "description": "Human-readable order code (e.g. BP-1042)."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Customer full name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 20,
+          "description": "Customer WhatsApp phone number."
+        },
+        "deliveryType": {
+          "type": "string",
+          "enum": ["delivery", "pickup"],
+          "description": "Fulfillment mode."
+        },
+        "customerAddress": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Delivery address or pickup note."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["pix", "cartao", "dinheiro"],
+          "description": "Payment method selected by customer."
+        },
+        "changeFor": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Cash change value when paymentMethod is dinheiro."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Kitchen or delivery instructions."
+        },
+        "items": {
+          "type": "array",
+          "description": "Ordered line items (max 30), including optional selectedOptions."
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Items sum in BRL."
+        },
+        "deliveryFee": {
+          "type": "number",
+          "description": "Delivery fee applied in BRL."
+        },
+        "total": {
+          "type": "number",
+          "description": "Grand total in BRL."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["novo", "preparando", "saiu", "concluido", "cancelado"],
+          "description": "Order workflow state."
+        },
+        "whatsappSent": {
+          "type": "boolean",
+          "description": "Whether the WhatsApp order message was launched."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "orderNumber",
+        "customerName",
+        "customerPhone",
+        "deliveryType",
+        "customerAddress",
+        "paymentMethod",
+        "changeFor",
+        "notes",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "total",
+        "status",
+        "whatsappSent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store owner or manager account.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Verified Google account email."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Admin display name."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "RBAC role identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of admin provisioning."
+        }
+      },
+      "required": ["email", "name", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/storeConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Store profile, hours, delivery fee, and owner WhatsApp number."
+    },
+    "/menuCategories/{categoryId}": {
+      "schema": { "$ref": "#/entities/MenuCategory" },
+      "description": "Editable menu categories for grouping products on the storefront."
+    },
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Menu catalog items grouped by category on the storefront and managed in admin."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Incoming customer orders with PII isolated exclusively to store admins."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized store administrator registry."
+    }
+  }
+}
