@@ -1,27 +1,64 @@
 import {
+  Bell,
   Clock,
   Flame,
+  Heart,
   MapPin,
   MessageCircle,
   Minus,
+  Moon,
   Plus,
   Search,
   ShoppingBag,
   SlidersHorizontal,
+  Sun,
+  User,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { getCategoryName, HERO_IMAGE_PATH } from '../data/seedMenu';
-import type { CartItem, MenuCategory, MenuItem, MenuItemOption, StoreConfig } from '../types';
+import type {
+  CartItem,
+  MenuCategory,
+  MenuItem,
+  MenuItemOption,
+  OrderStatus,
+  StoreConfig,
+  TrackedOrder,
+} from '../types';
+import type { BrowserNotificationPermission } from '../utils/orderNotifications';
+import {
+  applyItemRating,
+  loadItemRatings,
+  saveItemRatings,
+  type ItemRatingsMap,
+} from '../utils/itemRatings';
+import { useStoreStatus } from '../utils/storeHours';
+import type { StoreTheme } from '../utils/theme';
 import { formatBRL, formatPhoneDisplay, sanitizePhoneDigits } from '../utils/whatsapp';
 import { ItemDetailModal } from './ItemDetailModal';
 import { ProductVisual } from './ProductVisual';
+import { StarRating } from './StarRating';
 
 interface StorefrontProps {
   store: StoreConfig;
   categories: MenuCategory[];
   menuItems: MenuItem[];
   cart: CartItem[];
+  theme: StoreTheme;
+  onToggleTheme: () => void;
+  orderHistoryCount: number;
+  trackedOrders: TrackedOrder[];
+  notificationPermission: BrowserNotificationPermission;
+  activeStatusAlert: {
+    orderId: string;
+    orderNumber: string;
+    title: string;
+    body: string;
+  } | null;
+  onRequestNotifications: () => Promise<void>;
+  onDismissStatusAlert: () => void;
+  onDismissTrackedOrder: (orderId: string) => void;
   onAddToCart: (
     item: MenuItem,
     quantity?: number,
@@ -30,12 +67,37 @@ interface StorefrontProps {
   ) => void;
   onUpdateCartQtyByItemId: (itemId: string, delta: number) => void;
   onOpenCart: () => void;
+  onOpenOrderHistory: () => void;
+  onOpenOrderTracking: (orderId?: string) => void;
   onOpenAdmin: () => void;
 }
+
+const ORDER_TRACK_LABELS: Record<OrderStatus, string> = {
+  novo: 'Novo Pedido',
+  preparando: 'Em Preparo',
+  pronto: 'Pronto',
+  saiu: 'Saiu para Entrega',
+  concluido: 'Concluído',
+  cancelado: 'Cancelado',
+};
 
 interface GroupedCategorySection {
   category: MenuCategory;
   items: MenuItem[];
+}
+
+const FAVORITES_STORAGE_KEY = 'brasa_pao_favorites_v1';
+
+function loadInitialFavorites(): string[] {
+  try {
+    const raw = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === 'string');
+  } catch {
+    return [];
+  }
 }
 
 export function Storefront({
@@ -43,16 +105,55 @@ export function Storefront({
   categories,
   menuItems,
   cart,
+  theme,
+  onToggleTheme,
+  orderHistoryCount,
+  trackedOrders,
+  notificationPermission,
+  activeStatusAlert,
+  onRequestNotifications,
+  onDismissStatusAlert,
+  onDismissTrackedOrder,
   onAddToCart,
   onUpdateCartQtyByItemId,
   onOpenCart,
+  onOpenOrderHistory,
+  onOpenOrderTracking,
   onOpenAdmin,
 }: StorefrontProps) {
   const [selectedCategory, setSelectedCategory] = useState<string>('todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [selectedItem, setSelectedItem] = useState<MenuItem | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(loadInitialFavorites);
+  const [itemRatings, setItemRatings] = useState<ItemRatingsMap>(loadItemRatings);
   const searchContainerRef = useRef<HTMLDivElement>(null);
+  const storeStatus = useStoreStatus(store);
+  const prepTimeEstimate = store.estimatedPrepTime?.trim() || store.estimatedTime;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favoriteIds));
+    } catch {
+      // Ignore storage quota or privacy-mode errors
+    }
+  }, [favoriteIds]);
+
+  useEffect(() => {
+    saveItemRatings(itemRatings);
+  }, [itemRatings]);
+
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
+  const toggleFavorite = useCallback((itemId: string) => {
+    setFavoriteIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  }, []);
+
+  const handleRateItem = useCallback((itemId: string, stars: number) => {
+    setItemRatings((prev) => applyItemRating(prev, itemId, stars));
+  }, []);
 
   const totalItemsInBag = cart.reduce((sum, entry) => sum + entry.quantity, 0);
   const bagSubtotal = cart.reduce((sum, entry) => {
@@ -74,9 +175,13 @@ export function Storefront({
     if (!q) return [];
     return menuItems
       .filter((item) => item.available && item.name.toLowerCase().includes(q))
-      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .sort(
+        (a, b) =>
+          Number(favoriteSet.has(b.id)) - Number(favoriteSet.has(a.id)) ||
+          a.sortOrder - b.sortOrder
+      )
       .slice(0, 6);
-  }, [menuItems, searchQuery]);
+  }, [menuItems, searchQuery, favoriteSet]);
 
   const activeCategories = useMemo(
     () =>
@@ -99,6 +204,10 @@ export function Storefront({
       return true;
     });
 
+    const sortByFavoriteThenOrder = (a: MenuItem, b: MenuItem) =>
+      Number(favoriteSet.has(b.id)) - Number(favoriteSet.has(a.id)) ||
+      a.sortOrder - b.sortOrder;
+
     const targetCategories =
       selectedCategory === 'todos'
         ? activeCategories
@@ -107,10 +216,29 @@ export function Storefront({
     const sections: GroupedCategorySection[] = [];
     const matchedIds = new Set<string>();
 
+    if (selectedCategory === 'todos') {
+      const favoriteItems = availableItems
+        .filter((item) => favoriteSet.has(item.id))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+
+      if (favoriteItems.length > 0) {
+        sections.push({
+          category: {
+            id: 'favoritos',
+            name: 'Seus Favoritos',
+            description: 'Seus itens preferidos salvos neste dispositivo para pedir mais rápido.',
+            sortOrder: -1,
+            active: true,
+          },
+          items: favoriteItems,
+        });
+      }
+    }
+
     for (const cat of targetCategories) {
       const itemsInCat = availableItems
         .filter((item) => item.category === cat.id)
-        .sort((a, b) => a.sortOrder - b.sortOrder);
+        .sort(sortByFavoriteThenOrder);
       if (itemsInCat.length > 0) {
         itemsInCat.forEach((it) => matchedIds.add(it.id));
         sections.push({ category: cat, items: itemsInCat });
@@ -118,7 +246,9 @@ export function Storefront({
     }
 
     if (selectedCategory === 'todos') {
-      const uncategorized = availableItems.filter((item) => !matchedIds.has(item.id));
+      const uncategorized = availableItems
+        .filter((item) => !matchedIds.has(item.id))
+        .sort(sortByFavoriteThenOrder);
       if (uncategorized.length > 0) {
         sections.push({
           category: {
@@ -134,9 +264,13 @@ export function Storefront({
     }
 
     return sections;
-  }, [activeCategories, menuItems, selectedCategory, searchQuery]);
+  }, [activeCategories, menuItems, selectedCategory, searchQuery, favoriteSet]);
 
-  const totalVisibleItems = groupedSections.reduce((sum, sec) => sum + sec.items.length, 0);
+  const totalVisibleItems = useMemo(() => {
+    const uniqueIds = new Set<string>();
+    groupedSections.forEach((sec) => sec.items.forEach((it) => uniqueIds.add(it.id)));
+    return uniqueIds.size;
+  }, [groupedSections]);
 
   const getItemQuantityInCart = (itemId: string): number =>
     cart
@@ -163,46 +297,53 @@ export function Storefront({
   };
 
   return (
-    <div id="topo" className="min-h-screen bg-white text-zinc-900 flex flex-col">
+    <div id="topo" className="min-h-screen bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col transition-colors">
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-zinc-200">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#topo"
-            className="font-display text-xl font-extrabold tracking-tight text-zinc-900 whitespace-nowrap shrink-0"
+            className="font-display text-xl font-extrabold tracking-tight text-zinc-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
           >
             {store.storeName}
           </a>
 
           <nav
             aria-label="Navegação principal"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-zinc-600"
+            className="hidden md:flex items-center gap-7 text-sm font-medium text-zinc-600 dark:text-zinc-400"
           >
             <button
               type="button"
               onClick={() => scrollToSection('cardapio', 'todos')}
-              className="hover:text-zinc-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
               Cardápio
             </button>
             <button
               type="button"
               onClick={() => scrollToSection('cardapio', 'combos')}
-              className="hover:text-zinc-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
               Combos
             </button>
             <button
               type="button"
               onClick={() => scrollToSection('sobre')}
-              className="hover:text-zinc-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
               Sobre
             </button>
             <button
               type="button"
+              onClick={onOpenOrderHistory}
+              className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Perfil
+            </button>
+            <button
+              type="button"
               onClick={onOpenAdmin}
-              className="hover:text-zinc-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-zinc-900 dark:hover:text-zinc-100 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
               Lojista
             </button>
@@ -212,12 +353,12 @@ export function Storefront({
             <button
               type="button"
               onClick={onOpenCart}
-              className="h-10 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0"
+              className="h-10 px-4 rounded-lg bg-zinc-900 dark:bg-orange-600 hover:bg-zinc-800 dark:hover:bg-orange-500 text-white text-sm font-semibold inline-flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0"
             >
               <ShoppingBag className="w-4 h-4" />
               <span>Sacola</span>
               {totalItemsInBag > 0 && (
-                <span className="font-mono text-xs tabular-nums text-orange-300">
+                <span className="font-mono text-xs tabular-nums text-orange-300 dark:text-orange-100">
                   {totalItemsInBag} · {formatBRL(bagSubtotal)}
                 </span>
               )}
@@ -227,15 +368,15 @@ export function Storefront({
       </header>
 
       <main className="flex-1">
-        {/* Top Search Bar */}
+        {/* Top Search & Utility Toolbar */}
         <section
           aria-label="Pesquisa rápida no cardápio"
-          className="border-b border-zinc-200 bg-zinc-50/80"
+          className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-900/70"
         >
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div
               ref={searchContainerRef}
-              className="relative max-w-2xl"
+              className="relative flex-1 max-w-2xl"
               onBlur={(e) => {
                 if (!searchContainerRef.current?.contains(e.relatedTarget as Node)) {
                   setIsSearchFocused(false);
@@ -244,7 +385,7 @@ export function Storefront({
             >
               <form onSubmit={handleTopSearchSubmit} className="relative flex items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-4 h-4 text-zinc-400 dark:text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="search"
                     value={searchQuery}
@@ -260,14 +401,14 @@ export function Storefront({
                     }}
                     placeholder="Pesquisar item pelo nome (ex.: Smash, Chicken, Fritas, Milkshake)..."
                     aria-label="Pesquisar item do cardápio pelo nome"
-                    className="w-full h-11 pl-10 pr-10 rounded-xl border border-zinc-200 bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-hidden shadow-2xs"
+                    className="w-full h-11 pl-10 pr-10 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:border-zinc-900 dark:focus:border-zinc-400 focus:outline-hidden shadow-2xs"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
                       aria-label="Limpar pesquisa"
-                      className="h-8 w-8 rounded-lg text-zinc-400 hover:text-zinc-900 flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2"
+                      className="h-8 w-8 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -276,7 +417,7 @@ export function Storefront({
 
                 <button
                   type="submit"
-                  className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+                  className="h-11 px-4 rounded-xl bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-white text-white dark:text-zinc-900 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
                 >
                   Buscar
                 </button>
@@ -286,21 +427,21 @@ export function Storefront({
                 <div
                   role="region"
                   aria-label="Resultados rápidos da pesquisa"
-                  className="absolute left-0 right-0 top-full mt-2 z-20 rounded-xl border border-zinc-200 bg-white shadow-lg overflow-hidden"
+                  className="absolute left-0 right-0 top-full mt-2 z-20 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-lg overflow-hidden"
                 >
                   {quickSearchMatches.length === 0 ? (
-                    <div className="px-4 py-4 text-sm text-zinc-500">
+                    <div className="px-4 py-4 text-sm text-zinc-500 dark:text-zinc-400">
                       Nenhum item encontrado com o nome &ldquo;{searchQuery.trim()}&rdquo;.
                     </div>
                   ) : (
                     <>
-                      <ul className="divide-y divide-zinc-100 max-h-80 overflow-y-auto">
+                      <ul className="divide-y divide-zinc-100 dark:divide-zinc-800 max-h-80 overflow-y-auto">
                         {quickSearchMatches.map((item) => {
                           const catLabel = getCategoryName(item.category, categories);
                           return (
                             <li
                               key={item.id}
-                              className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-zinc-50 transition-colors"
+                              className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 transition-colors"
                             >
                               <button
                                 type="button"
@@ -318,23 +459,23 @@ export function Storefront({
                                   className="w-14 h-11 rounded-lg shrink-0"
                                 />
                                 <div className="min-w-0">
-                                  <p className="text-sm font-semibold text-zinc-900 truncate">
+                                  <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                                     {item.name}
                                   </p>
-                                  <p className="text-xs text-zinc-500 truncate">
+                                  <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                                     {catLabel} · {item.prepTimeMinutes} min
                                   </p>
                                 </div>
                               </button>
 
                               <div className="flex items-center gap-3 shrink-0">
-                                <span className="font-mono text-sm font-semibold text-zinc-900 tabular-nums">
+                                <span className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
                                   {formatBRL(item.price)}
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => handleQuickAddOrCustomize(item)}
-                                  className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-orange-600 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                                  className="h-9 px-3 rounded-lg bg-zinc-900 dark:bg-orange-600 hover:bg-orange-600 dark:hover:bg-orange-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                                 >
                                   {item.options && item.options.length > 0 ? 'Opções' : 'Adicionar'}
                                 </button>
@@ -343,8 +484,8 @@ export function Storefront({
                           );
                         })}
                       </ul>
-                      <div className="px-4 py-2.5 bg-zinc-50 border-t border-zinc-100 flex items-center justify-between text-xs">
-                        <span className="text-zinc-500 font-mono tabular-nums">
+                      <div className="px-4 py-2.5 bg-zinc-50 dark:bg-zinc-950/60 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between text-xs">
+                        <span className="text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
                           {totalVisibleItems}{' '}
                           {totalVisibleItems === 1 ? 'resultado no cardápio' : 'resultados no cardápio'}
                         </span>
@@ -355,7 +496,7 @@ export function Storefront({
                             setSelectedCategory('todos');
                             scrollToSection('cardapio');
                           }}
-                          className="font-semibold text-zinc-900 hover:underline underline-offset-2"
+                          className="font-semibold text-zinc-900 dark:text-zinc-100 hover:underline underline-offset-2"
                         >
                           Ver no cardápio
                         </button>
@@ -365,25 +506,203 @@ export function Storefront({
                 </div>
               )}
             </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-pressed={theme === 'dark'}
+                aria-label={
+                  theme === 'dark'
+                    ? 'Alternar para tema claro'
+                    : 'Alternar para tema escuro'
+                }
+                className="h-11 px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+              >
+                {theme === 'dark' ? (
+                  <>
+                    <Sun className="w-4 h-4 text-amber-400" />
+                    <span>Claro</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-4 h-4 text-zinc-600" />
+                    <span>Escuro</span>
+                  </>
+                )}
+              </button>
+
+              {trackedOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenOrderTracking(trackedOrders[0]?.id)}
+                  aria-label="Abrir acompanhamento do pedido"
+                  className="h-11 px-3.5 rounded-xl border border-orange-200 dark:border-orange-900/60 bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-950/60 text-orange-800 dark:text-orange-300 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+                >
+                  <Clock className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                  <span>Acompanhar</span>
+                  <span className="font-mono text-xs tabular-nums">
+                    ({trackedOrders.length})
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onOpenOrderHistory}
+                aria-label="Abrir perfil e histórico de pedidos"
+                className="h-11 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+              >
+                <User className="w-4 h-4 text-zinc-600 dark:text-zinc-400" />
+                <span>Perfil</span>
+                {orderHistoryCount > 0 && (
+                  <span className="font-mono text-xs text-orange-700 dark:text-orange-400 tabular-nums">
+                    ({orderHistoryCount})
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
         </section>
+
+        {/* Live Tracked Orders & Browser Notification Banner */}
+        {(activeStatusAlert || trackedOrders.length > 0) && (
+          <section
+            aria-label="Acompanhamento de pedidos"
+            className="border-b border-zinc-200 dark:border-zinc-800 bg-orange-50/60 dark:bg-orange-950/25"
+          >
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 space-y-2">
+              {activeStatusAlert && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-emerald-600 text-white px-4 py-3 flex items-center justify-between gap-3 shadow-xs"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Bell className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="text-xs">
+                      <p className="font-bold">{activeStatusAlert.title}</p>
+                      <p className="text-emerald-50">{activeStatusAlert.body}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenOrderTracking(activeStatusAlert.orderId)}
+                      className="h-8 px-3 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      Acompanhar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onDismissStatusAlert}
+                      aria-label="Fechar alerta"
+                      className="h-8 w-8 rounded-lg hover:bg-emerald-700 flex items-center justify-center shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {trackedOrders.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    {trackedOrders.slice(0, 2).map((tracked) => (
+                      <div key={tracked.id} className="inline-flex items-center gap-2 text-zinc-700 dark:text-zinc-300">
+                        <button
+                          type="button"
+                          onClick={() => onOpenOrderTracking(tracked.id)}
+                          className="inline-flex items-center gap-2 hover:underline underline-offset-2 text-left"
+                        >
+                          <span className="font-mono font-bold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                            #{tracked.orderNumber}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={`font-semibold ${
+                              tracked.status === 'saiu' || tracked.status === 'pronto'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : tracked.status === 'cancelado'
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-orange-700 dark:text-orange-400'
+                            }`}
+                          >
+                            {ORDER_TRACK_LABELS[tracked.status]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            Ver progresso
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDismissTrackedOrder(tracked.id)}
+                          aria-label={`Remover acompanhamento do pedido #${tracked.orderNumber}`}
+                          className="text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 ml-0.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {notificationPermission === 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => void onRequestNotifications()}
+                      className="h-8 px-3 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-white text-white dark:text-zinc-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>Ativar alertas no navegador</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Hero Split */}
         <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-8 pb-10 lg:pt-12 lg:pb-12">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center py-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-600 mb-4">
-                <span className={store.isOpen ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
-                  {store.isOpen ? 'Aberto agora' : 'Fechado no momento'}
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-4">
+                <span
+                  className={
+                    storeStatus.isOpenNow
+                      ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                      : 'text-red-700 dark:text-red-400 font-semibold'
+                  }
+                >
+                  {storeStatus.isOpenNow ? 'Aberto agora' : 'Fechado'}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>Entrega em {store.estimatedTime}</span>
+                <span>Horário: {storeStatus.scheduleLabel}</span>
                 <span aria-hidden="true">·</span>
-                <span>Retirada sem taxa</span>
+                <span>Preparo: {prepTimeEstimate}</span>
+                <span aria-hidden="true">·</span>
+                <span>Entrega em {store.estimatedTime}</span>
               </div>
 
+              {!storeStatus.isOpenNow && (
+                <div
+                  role="status"
+                  className="mb-5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 px-4 py-3 text-xs text-red-800 dark:text-red-200 flex items-start gap-2.5 max-w-xl"
+                >
+                  <Clock className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold block">Fechado no momento</span>
+                    <span>
+                      {storeStatus.isManualClosed
+                        ? `A loja pausou temporariamente novos pedidos. Horário habitual: ${storeStatus.scheduleLabel}.`
+                        : `Estamos fora do horário de atendimento (${storeStatus.scheduleLabel}). Você pode explorar o cardápio e montar sua sacola, mas o checkout fica disponível apenas no horário de funcionamento.`}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <h1
-                className="font-display font-extrabold tracking-tight text-zinc-900 mb-4"
+                className="font-display font-extrabold tracking-tight text-zinc-900 dark:text-zinc-50 mb-4"
                 style={{
                   fontSize: 'clamp(2.25rem, 4vw, 3.5rem)',
                   lineHeight: 1.06,
@@ -393,7 +712,7 @@ export function Storefront({
                 Chapa quente, ingredientes frescos e pedido direto no WhatsApp.
               </h1>
 
-              <p className="text-base text-zinc-600 leading-relaxed max-w-xl mb-8">
+              <p className="text-base text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-xl mb-8">
                 {store.tagline}
               </p>
 
@@ -409,16 +728,16 @@ export function Storefront({
                   href={whatsappDirectUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="h-12 px-5 rounded-xl border border-zinc-200 hover:border-zinc-300 hover:bg-zinc-50 text-zinc-800 text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                  className="h-12 px-5 rounded-xl border border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 hover:bg-zinc-50 dark:hover:bg-zinc-900 text-zinc-800 dark:text-zinc-200 text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <MessageCircle className="w-4 h-4 text-emerald-600" />
+                  <MessageCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>Falar no WhatsApp</span>
                 </a>
               </div>
             </div>
 
             <div className="lg:col-span-6">
-              <div className="relative h-64 sm:h-80 lg:h-full min-h-[320px] w-full overflow-hidden rounded-2xl bg-zinc-100 border border-zinc-200">
+              <div className="relative h-64 sm:h-80 lg:h-full min-h-[320px] w-full overflow-hidden rounded-2xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
                 <img
                   src={HERO_IMAGE_PATH}
                   alt="Burger artesanal duplo com cheddar derretido e bacon na chapa"
@@ -438,38 +757,56 @@ export function Storefront({
           </div>
 
           {/* 4-column info strip */}
-          <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-y border-zinc-200 divide-y sm:divide-y-0 sm:divide-x divide-zinc-200">
+          <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-y border-zinc-200 dark:border-zinc-800 divide-y sm:divide-y-0 sm:divide-x divide-zinc-200 dark:divide-zinc-800">
             <div className="py-4 sm:pr-6 flex items-start gap-3">
-              <MapPin className="w-4 h-4 text-zinc-500 mt-0.5 shrink-0" />
+              <MapPin className="w-4 h-4 text-zinc-500 dark:text-zinc-400 mt-0.5 shrink-0" />
               <div className="min-w-0">
-                <p className="text-xs font-medium text-zinc-500">Endereço para retirada</p>
-                <p className="text-sm font-semibold text-zinc-900 truncate">{store.address}</p>
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Endereço para retirada
+                </p>
+                <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                  {store.address}
+                </p>
               </div>
             </div>
 
             <div className="py-4 sm:px-6 flex items-start gap-3">
-              <Clock className="w-4 h-4 text-zinc-500 mt-0.5 shrink-0" />
+              <Clock className="w-4 h-4 text-zinc-500 dark:text-zinc-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-medium text-zinc-500">Funcionamento</p>
-                <p className="text-sm font-semibold text-zinc-900">{store.openingHours}</p>
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Horário de funcionamento
+                </p>
+                <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  {store.openingHours}
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums mt-0.5">
+                  Pedidos: {storeStatus.scheduleLabel}
+                </p>
               </div>
             </div>
 
             <div className="py-4 sm:px-6 flex items-start gap-3">
-              <Flame className="w-4 h-4 text-zinc-500 mt-0.5 shrink-0" />
+              <Flame className="w-4 h-4 text-zinc-500 dark:text-zinc-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-medium text-zinc-500">Taxa de entrega</p>
-                <p className="text-sm font-semibold text-zinc-900 font-mono tabular-nums">
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Preparo &amp; entrega
+                </p>
+                <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 font-mono tabular-nums">
                   {store.deliveryFee > 0 ? formatBRL(store.deliveryFee) : 'Entrega grátis'}
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums mt-0.5">
+                  Preparo: {prepTimeEstimate}
                 </p>
               </div>
             </div>
 
             <div className="py-4 sm:pl-6 flex items-start gap-3">
-              <MessageCircle className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+              <MessageCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-medium text-zinc-500">Pedidos no WhatsApp</p>
-                <p className="text-sm font-semibold text-zinc-900 font-mono tabular-nums">
+                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Pedidos no WhatsApp
+                </p>
+                <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 font-mono tabular-nums">
                   {formatPhoneDisplay(store.whatsappNumber)}
                 </p>
               </div>
@@ -481,23 +818,39 @@ export function Storefront({
         <section id="cardapio" className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-8">
             <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900 dark:text-zinc-50">
                 Cardápio Completo
               </h2>
-              <p className="text-sm text-zinc-600 mt-1">
+              <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
                 Navegue por categoria, personalize suas observações e envie direto para nossa cozinha.
+              </p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5 flex flex-wrap items-center gap-2">
+                <span>
+                  Tempo estimado de preparo:{' '}
+                  <strong className="font-mono font-semibold text-zinc-800 dark:text-zinc-200 tabular-nums">
+                    {prepTimeEstimate}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Entrega:{' '}
+                  <span className="font-mono tabular-nums">{store.estimatedTime}</span>
+                </span>
               </p>
             </div>
 
             {searchQuery.trim() && (
-              <div className="flex items-center gap-3 text-sm text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-lg px-3.5 py-2 shrink-0">
+              <div className="flex items-center gap-3 text-sm text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-3.5 py-2 shrink-0">
                 <span>
-                  Filtrando por <strong className="text-zinc-900">&ldquo;{searchQuery.trim()}&rdquo;</strong>
+                  Filtrando por{' '}
+                  <strong className="text-zinc-900 dark:text-zinc-100">
+                    &ldquo;{searchQuery.trim()}&rdquo;
+                  </strong>
                 </span>
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="text-xs font-semibold text-orange-700 hover:text-orange-800 whitespace-nowrap"
+                  className="text-xs font-semibold text-orange-700 dark:text-orange-400 hover:text-orange-800 dark:hover:text-orange-300 whitespace-nowrap"
                 >
                   Limpar filtro
                 </button>
@@ -518,8 +871,8 @@ export function Storefront({
               onClick={() => setSelectedCategory('todos')}
               className={`px-4 h-10 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 selectedCategory === 'todos'
-                  ? 'bg-zinc-900 text-white'
-                  : 'bg-zinc-100 text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70'
+                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                  : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
               }`}
             >
               Todas as categorias
@@ -535,8 +888,8 @@ export function Storefront({
                   onClick={() => setSelectedCategory(cat.id)}
                   className={`px-4 h-10 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'bg-zinc-900 text-white'
-                      : 'bg-zinc-100 text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70'
+                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                      : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-zinc-800'
                   }`}
                 >
                   {cat.name}
@@ -546,11 +899,11 @@ export function Storefront({
           </div>
 
           {totalVisibleItems === 0 ? (
-            <div className="rounded-2xl border border-zinc-200 bg-zinc-50 py-14 px-6 text-center">
-              <p className="text-base font-semibold text-zinc-900 mb-1">
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 py-14 px-6 text-center">
+              <p className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mb-1">
                 Nenhum item encontrado
               </p>
-              <p className="text-sm text-zinc-500 mb-5">
+              <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-5">
                 Tente limpar o filtro de busca ou selecionar outra categoria.
               </p>
               <button
@@ -559,7 +912,7 @@ export function Storefront({
                   setSelectedCategory('todos');
                   setSearchQuery('');
                 }}
-                className="px-4 py-2 rounded-lg bg-zinc-900 text-white text-sm font-semibold hover:bg-zinc-800 transition-colors"
+                className="px-4 py-2 rounded-lg bg-zinc-900 dark:bg-orange-600 text-white text-sm font-semibold hover:bg-zinc-800 dark:hover:bg-orange-500 transition-colors"
               >
                 Mostrar todo o cardápio
               </button>
@@ -569,21 +922,21 @@ export function Storefront({
               {groupedSections.map((section, sectionIdx) => (
                 <div
                   key={section.category.id}
-                  className={sectionIdx > 0 ? 'pt-10 border-t border-zinc-200' : ''}
+                  className={sectionIdx > 0 ? 'pt-10 border-t border-zinc-200 dark:border-zinc-800' : ''}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 mb-6">
                     <div>
                       <div className="flex items-baseline gap-3">
-                        <h3 className="font-display text-xl sm:text-2xl font-bold text-zinc-900">
+                        <h3 className="font-display text-xl sm:text-2xl font-bold text-zinc-900 dark:text-zinc-50">
                           {section.category.name}
                         </h3>
-                        <span className="text-xs font-mono text-zinc-500 tabular-nums">
+                        <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
                           {section.items.length}{' '}
                           {section.items.length === 1 ? 'opção' : 'opções'}
                         </span>
                       </div>
                       {section.category.description && (
-                        <p className="text-sm text-zinc-600 mt-1">
+                        <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
                           {section.category.description}
                         </p>
                       )}
@@ -593,28 +946,53 @@ export function Storefront({
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-7">
                     {section.items.map((item) => {
                       const qty = getItemQuantityInCart(item.id);
-                      const categoryLabel = section.category.name;
+                      const isFav = favoriteSet.has(item.id);
+                      const categoryLabel =
+                        section.category.id === 'favoritos'
+                          ? getCategoryName(item.category, categories)
+                          : section.category.name;
                       return (
                         <article
-                          key={item.id}
-                          className="group flex flex-col rounded-2xl border border-zinc-200 bg-white overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"
+                          key={`${section.category.id}-${item.id}`}
+                          className="group flex flex-col rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"
                         >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedItem(item)}
-                            className="text-left focus:outline-hidden"
-                          >
-                            <ProductVisual
-                              imageUrl={item.imageUrl}
-                              name={item.name}
-                              category={item.category}
-                              categoryLabel={categoryLabel}
-                              className="aspect-[4/3] w-full"
-                            />
-                          </button>
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedItem(item)}
+                              className="block w-full text-left focus:outline-hidden"
+                            >
+                              <ProductVisual
+                                imageUrl={item.imageUrl}
+                                name={item.name}
+                                category={item.category}
+                                categoryLabel={categoryLabel}
+                                className="aspect-[4/3] w-full"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleFavorite(item.id)}
+                              aria-pressed={isFav}
+                              aria-label={
+                                isFav
+                                  ? `Remover ${item.name} dos favoritos`
+                                  : `Favoritar ${item.name}`
+                              }
+                              className="absolute top-3 right-3 z-10 h-10 w-10 rounded-full bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xs border border-zinc-200 dark:border-zinc-700 flex items-center justify-center shadow-xs hover:bg-white dark:hover:bg-zinc-800 transition-colors"
+                            >
+                              <Heart
+                                className={`w-4 h-4 transition-colors ${
+                                  isFav
+                                    ? 'fill-rose-500 text-rose-500'
+                                    : 'text-zinc-600 dark:text-zinc-300 hover:text-rose-500'
+                                }`}
+                              />
+                            </button>
+                          </div>
 
                           <div className="p-5 flex-1 flex flex-col">
-                            <div className="flex items-center gap-2 text-xs text-zinc-500 mb-1.5">
+                            <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 mb-1.5">
                               <span>{categoryLabel}</span>
                               <span aria-hidden="true">·</span>
                               <span>{item.prepTimeMinutes} min</span>
@@ -627,7 +1005,9 @@ export function Storefront({
                               {item.featured && (
                                 <>
                                   <span aria-hidden="true">·</span>
-                                  <span className="text-orange-700 font-medium">Mais pedido</span>
+                                  <span className="text-orange-700 dark:text-orange-400 font-medium">
+                                    Mais pedido
+                                  </span>
                                 </>
                               )}
                             </div>
@@ -638,24 +1018,32 @@ export function Storefront({
                                 onClick={() => setSelectedItem(item)}
                                 className="text-left"
                               >
-                                <h4 className="font-display text-lg font-bold text-zinc-900 group-hover:text-orange-700 transition-colors">
+                                <h4 className="font-display text-lg font-bold text-zinc-900 dark:text-zinc-50 group-hover:text-orange-700 dark:group-hover:text-orange-400 transition-colors">
                                   {item.name}
                                 </h4>
                               </button>
-                              <span className="font-mono text-base font-semibold text-zinc-900 tabular-nums shrink-0">
+                              <span className="font-mono text-base font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums shrink-0">
                                 {formatBRL(item.price)}
                               </span>
                             </div>
 
-                            <p className="text-sm text-zinc-600 leading-relaxed line-clamp-2 mb-5 flex-1">
+                            <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed line-clamp-2 mb-3 flex-1">
                               {item.description}
                             </p>
 
-                            <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-3">
+                            <div className="border-t border-zinc-100 dark:border-zinc-800">
+                              <StarRating
+                                itemName={item.name}
+                                rating={itemRatings[item.id]}
+                                onRate={(stars) => handleRateItem(item.id, stars)}
+                              />
+                            </div>
+
+                            <div className="pt-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center justify-between gap-3">
                               <button
                                 type="button"
                                 onClick={() => setSelectedItem(item)}
-                                className="text-xs font-semibold text-zinc-600 hover:text-zinc-900 transition-colors"
+                                className="text-xs font-semibold text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
                               >
                                 {item.options && item.options.length > 0
                                   ? `Opções (${item.options.length})`
@@ -663,23 +1051,23 @@ export function Storefront({
                               </button>
 
                               {qty > 0 ? (
-                                <div className="flex items-center border border-zinc-200 rounded-lg bg-zinc-50">
+                                <div className="flex items-center border border-zinc-200 dark:border-zinc-700 rounded-lg bg-zinc-50 dark:bg-zinc-800">
                                   <button
                                     type="button"
                                     onClick={() => onUpdateCartQtyByItemId(item.id, -1)}
                                     aria-label={`Remover uma unidade de ${item.name}`}
-                                    className="h-9 w-9 flex items-center justify-center text-zinc-700 hover:text-zinc-900"
+                                    className="h-9 w-9 flex items-center justify-center text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
                                   >
                                     <Minus className="w-3.5 h-3.5" />
                                   </button>
-                                  <span className="w-7 text-center font-mono text-xs font-semibold tabular-nums">
+                                  <span className="w-7 text-center font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
                                     {qty}
                                   </span>
                                   <button
                                     type="button"
                                     onClick={() => handleQuickAddOrCustomize(item)}
                                     aria-label={`Adicionar mais uma unidade de ${item.name}`}
-                                    className="h-9 w-9 flex items-center justify-center text-zinc-700 hover:text-zinc-900"
+                                    className="h-9 w-9 flex items-center justify-center text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
                                   >
                                     <Plus className="w-3.5 h-3.5" />
                                   </button>
@@ -688,7 +1076,7 @@ export function Storefront({
                                 <button
                                   type="button"
                                   onClick={() => handleQuickAddOrCustomize(item)}
-                                  className="h-9 px-4 rounded-lg bg-zinc-900 hover:bg-orange-600 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                                  className="h-9 px-4 rounded-lg bg-zinc-900 dark:bg-orange-600 hover:bg-orange-600 dark:hover:bg-orange-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                                 >
                                   Adicionar
                                 </button>
@@ -706,29 +1094,31 @@ export function Storefront({
         </section>
 
         {/* Story / Pickup Section */}
-        <section id="sobre" className="border-t border-zinc-200 bg-zinc-50/70 mt-10">
+        <section id="sobre" className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 mt-10">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-14 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             <div className="lg:col-span-7 space-y-4">
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900">
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-zinc-900 dark:text-zinc-50">
                 Preparo artesanal, sem taxas de intermediários.
               </h2>
-              <p className="text-sm sm:text-base text-zinc-600 leading-relaxed max-w-2xl">
+              <p className="text-sm sm:text-base text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-2xl">
                 Cada lanche é prensado na hora em chapa de ferro com blend bovino fresco, pão brioche selado na manteiga e molhos feitos diariamente na cozinha. Ao pedir direto pelo nosso cardápio, o pedido cai na nossa bancada e vai direto para o WhatsApp da loja.
               </p>
             </div>
 
-            <div className="lg:col-span-5 rounded-2xl bg-white border border-zinc-200 p-6 space-y-4">
-              <div className="flex items-center justify-between gap-4 pb-3 border-b border-zinc-100">
-                <span className="text-xs font-semibold text-zinc-500">Painel Administrativo</span>
-                <SlidersHorizontal className="w-4 h-4 text-zinc-400" />
+            <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
+              <div className="flex items-center justify-between gap-4 pb-3 border-b border-zinc-100 dark:border-zinc-800">
+                <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                  Painel Administrativo
+                </span>
+                <SlidersHorizontal className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
               </div>
-              <p className="text-sm text-zinc-600 leading-relaxed">
+              <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
                 É o proprietário da lanchonete? Acesse o painel administrativo para gerenciar categorias, itens do cardápio, acompanhar novos pedidos em tempo real e atualizar o WhatsApp de recebimento.
               </p>
               <button
                 type="button"
                 onClick={onOpenAdmin}
-                className="w-full h-10 rounded-lg border border-zinc-900 text-zinc-900 hover:bg-zinc-900 hover:text-white text-sm font-semibold transition-colors"
+                className="w-full h-10 rounded-lg border border-zinc-900 dark:border-zinc-200 text-zinc-900 dark:text-zinc-100 hover:bg-zinc-900 dark:hover:bg-zinc-100 hover:text-white dark:hover:text-zinc-900 text-sm font-semibold transition-colors"
               >
                 Acessar Painel do Lojista
               </button>
@@ -737,10 +1127,10 @@ export function Storefront({
         </section>
       </main>
 
-      <footer className="border-t border-zinc-200 bg-white">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-zinc-500">
+      <footer className="border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-zinc-500 dark:text-zinc-400">
           <div>
-            <span className="font-semibold text-zinc-900">{store.storeName}</span>
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100">{store.storeName}</span>
             <span className="mx-2" aria-hidden="true">·</span>
             <span>{store.address}</span>
           </div>
@@ -749,7 +1139,7 @@ export function Storefront({
             <button
               type="button"
               onClick={onOpenAdmin}
-              className="font-semibold text-zinc-700 hover:text-zinc-900 transition-colors"
+              className="font-semibold text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
             >
               Área do Lojista
             </button>
@@ -760,6 +1150,10 @@ export function Storefront({
       <ItemDetailModal
         item={selectedItem}
         categoryLabel={selectedItem ? getCategoryName(selectedItem.category, categories) : ''}
+        isFavorite={selectedItem ? favoriteSet.has(selectedItem.id) : false}
+        onToggleFavorite={selectedItem ? () => toggleFavorite(selectedItem.id) : undefined}
+        rating={selectedItem ? itemRatings[selectedItem.id] : undefined}
+        onRate={selectedItem ? (stars) => handleRateItem(selectedItem.id, stars) : undefined}
         onClose={() => setSelectedItem(null)}
         onAdd={(item, qty, notes, selectedOpts) =>
           onAddToCart(item, qty, notes, selectedOpts)

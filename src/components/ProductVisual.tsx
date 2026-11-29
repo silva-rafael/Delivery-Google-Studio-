@@ -1,5 +1,5 @@
 import { Coffee, Cookie, Flame, UtensilsCrossed } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface ProductVisualProps {
   imageUrl: string;
@@ -18,9 +18,13 @@ export function ProductVisual({
 }: ProductVisualProps) {
   const [hasError, setHasError] = useState(false);
 
+  useEffect(() => {
+    setHasError(false);
+  }, [imageUrl]);
+
   if (imageUrl && !hasError) {
     return (
-      <div className={`relative overflow-hidden bg-zinc-100 ${className}`}>
+      <div className={`relative overflow-hidden bg-zinc-100 dark:bg-zinc-800 ${className}`}>
         <img
           src={imageUrl}
           alt={name}
@@ -44,12 +48,12 @@ export function ProductVisual({
 
   return (
     <div
-      className={`relative overflow-hidden bg-zinc-100 border-b border-zinc-200/80 flex flex-col items-center justify-center p-6 text-center ${className}`}
+      className={`relative overflow-hidden bg-zinc-100 dark:bg-zinc-800/90 border-b border-zinc-200/80 dark:border-zinc-700/80 flex flex-col items-center justify-center p-6 text-center ${className}`}
     >
-      <div className="w-12 h-12 rounded-xl bg-white border border-zinc-200 flex items-center justify-center text-zinc-700 mb-3 shadow-xs">
+      <div className="w-12 h-12 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center text-zinc-700 dark:text-zinc-200 mb-3 shadow-xs">
         <Icon className="w-5 h-5" />
       </div>
-      <span className="font-display text-sm font-semibold text-zinc-800 line-clamp-2 max-w-[18ch]">
+      <span className="font-display text-sm font-semibold text-zinc-800 dark:text-zinc-200 line-clamp-2 max-w-[18ch]">
         {name}
       </span>
     </div>

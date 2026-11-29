@@ -21,8 +21,15 @@
       href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      try {
+        if (localStorage.getItem('brasa_pao_theme_v1') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-white text-zinc-900 antialiased selection:bg-orange-100 selection:text-orange-950">
+  <body class="bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 antialiased selection:bg-orange-100 dark:selection:bg-orange-950 selection:text-orange-950 dark:selection:text-orange-100">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

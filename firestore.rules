@@ -39,7 +39,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'storeName', 'tagline', 'whatsappNumber', 'isOpen',
-          'openingHours', 'address', 'deliveryFee', 'estimatedTime', 'updatedAt'
+          'openingHours', 'openTime', 'closeTime', 'address',
+          'deliveryFee', 'estimatedPrepTime', 'estimatedTime', 'updatedAt'
         ]) &&
         data.storeName is string && data.storeName.size() >= 2 && data.storeName.size() <= 80 &&
         data.tagline is string && data.tagline.size() >= 2 && data.tagline.size() <= 140 &&
@@ -47,8 +48,23 @@ service cloud.firestore {
         data.whatsappNumber.matches('^[0-9]{10,15}$') &&
         data.isOpen is bool &&
         data.openingHours is string && data.openingHours.size() >= 2 && data.openingHours.size() <= 100 &&
+        (!('openTime' in data) || (
+          data.openTime is string &&
+          data.openTime.size() == 5 &&
+          data.openTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        )) &&
+        (!('closeTime' in data) || (
+          data.closeTime is string &&
+          data.closeTime.size() == 5 &&
+          data.closeTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        )) &&
         data.address is string && data.address.size() >= 4 && data.address.size() <= 180 &&
         data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 200 &&
+        (!('estimatedPrepTime' in data) || (
+          data.estimatedPrepTime is string &&
+          data.estimatedPrepTime.size() >= 2 &&
+          data.estimatedPrepTime.size() <= 50
+        )) &&
         data.estimatedTime is string && data.estimatedTime.size() >= 2 && data.estimatedTime.size() <= 50 &&
         data.updatedAt is timestamp;
     }
@@ -87,7 +103,7 @@ service cloud.firestore {
         data.price is number && data.price > 0 && data.price <= 5000 &&
         data.category is string && data.category.size() >= 2 && data.category.size() <= 64 &&
         data.category.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.imageUrl is string && data.imageUrl.size() <= 300 &&
+        data.imageUrl is string && data.imageUrl.size() <= 200000 &&
         data.available is bool &&
         data.featured is bool &&
         data.prepTimeMinutes is number && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 180 &&
@@ -142,9 +158,18 @@ service cloud.firestore {
         data.subtotal is number && data.subtotal > 0 && data.subtotal <= 50000 &&
         data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 500 &&
         data.total is number && data.total > 0 && data.total <= 50500 &&
-        data.status in ['novo', 'preparando', 'saiu', 'concluido', 'cancelado'] &&
+        data.status in ['novo', 'preparando', 'pronto', 'saiu', 'concluido', 'cancelado'] &&
         data.whatsappSent is bool &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderTracking(data) {
+      return data.keys().hasAll(['orderNumber', 'status', 'deliveryType', 'updatedAt']) &&
+        data.keys().hasOnly(['orderNumber', 'status', 'deliveryType', 'updatedAt']) &&
+        data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 20 &&
+        data.status in ['novo', 'preparando', 'pronto', 'saiu', 'concluido', 'cancelado'] &&
+        data.deliveryType in ['delivery', 'pickup'] &&
         data.updatedAt is timestamp;
     }
 
@@ -166,7 +191,8 @@ service cloud.firestore {
         isValidStoreConfig(incoming()) && incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'storeName', 'tagline', 'whatsappNumber', 'isOpen',
-          'openingHours', 'address', 'deliveryFee', 'estimatedTime', 'updatedAt'
+          'openingHours', 'openTime', 'closeTime', 'address',
+          'deliveryFee', 'estimatedPrepTime', 'estimatedTime', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -207,7 +233,8 @@ service cloud.firestore {
         isValidOrder(incoming()) &&
         incoming().status == 'novo' &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/orderTracking/$(orderId));
       allow update: if isAdmin() && isValidId(orderId) &&
         isValidOrder(incoming()) &&
         incoming().createdAt == existing().createdAt &&
@@ -223,6 +250,29 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'whatsappSent', 'updatedAt'])
           )
         );
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    match /orderTracking/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) &&
+        isValidOrderTracking(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().status == 'novo' &&
+            existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'novo' &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.orderNumber == incoming().orderNumber &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.deliveryType == incoming().deliveryType
+          )
+        );
+      allow update: if isAdmin() && isValidId(orderId) &&
+        isValidOrderTracking(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(orderId);
     }
 

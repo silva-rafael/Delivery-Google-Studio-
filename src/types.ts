@@ -13,7 +13,7 @@ export interface MenuItemOption {
   priceDelta: number;
 }
 
-export type OrderStatus = 'novo' | 'preparando' | 'saiu' | 'concluido' | 'cancelado';
+export type OrderStatus = 'novo' | 'preparando' | 'pronto' | 'saiu' | 'concluido' | 'cancelado';
 
 export type DeliveryType = 'delivery' | 'pickup';
 
@@ -25,8 +25,11 @@ export interface StoreConfig {
   whatsappNumber: string;
   isOpen: boolean;
   openingHours: string;
+  openTime?: string;
+  closeTime?: string;
   address: string;
   deliveryFee: number;
+  estimatedPrepTime?: string;
   estimatedTime: string;
   updatedAt?: unknown;
 }
@@ -80,6 +83,28 @@ export interface Order {
   whatsappSent: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface TrackedOrder {
+  id: string;
+  orderNumber: string;
+  deliveryType: DeliveryType;
+  status: OrderStatus;
+  createdAtMs: number;
+  updatedAt?: unknown;
+}
+
+export interface OrderHistoryEntry {
+  id: string;
+  orderNumber: string;
+  createdAtIso: string;
+  deliveryType: DeliveryType;
+  paymentMethod: PaymentMethod;
+  items: OrderLineItem[];
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  storeName: string;
 }
 
 export interface AdminUser {

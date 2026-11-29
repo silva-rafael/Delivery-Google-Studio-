@@ -8,8 +8,16 @@ export const GALLERY_IMAGES: { label: string; path: string }[] = [
     path: '/src/assets/images/burger_classico_duplo_1795947539733.jpg',
   },
   {
+    label: 'Brasa Melt Caramelizado',
+    path: '/src/assets/images/burger_melt_caramelizado_1795952615665.jpg',
+  },
+  {
     label: 'Chicken Crocante',
     path: '/src/assets/images/burger_frango_crocante_1795947540012.jpg',
+  },
+  {
+    label: 'Combo Brasa BBQ',
+    path: '/src/assets/images/combo_artesanal_especial_1795947541117.jpg',
   },
   {
     label: 'Batata Cheddar & Bacon',
@@ -20,8 +28,16 @@ export const GALLERY_IMAGES: { label: string; path: string }[] = [
     path: '/src/assets/images/shake_chocolate_belga_1795947541003.jpg',
   },
   {
-    label: 'Combo Brasa BBQ',
-    path: '/src/assets/images/combo_artesanal_especial_1795947541117.jpg',
+    label: 'Soda Limão Siciliano',
+    path: '/src/assets/images/soda_limao_siciliano_1795952615433.jpg',
+  },
+  {
+    label: 'Refrigerante Lata Gelado',
+    path: '/src/assets/images/refrigerante_lata_gelado_1795952615954.jpg',
+  },
+  {
+    label: 'Brownie com Doce de Leite',
+    path: '/src/assets/images/brownie_doce_leite_1795952615923.jpg',
   },
   {
     label: 'Smash na Chapa (Hero)',
@@ -79,9 +95,12 @@ export const DEFAULT_STORE_CONFIG: StoreConfig = {
   tagline: 'Smash burgers artesanais, fritas crocantes e shakes preparados na hora.',
   whatsappNumber: '5511999999999',
   isOpen: true,
-  openingHours: 'Ter a Dom · 18h às 23h30',
+  openingHours: 'Ter a Dom · 18:00 às 23:30',
+  openTime: '18:00',
+  closeTime: '23:30',
   address: 'Rua Augusta, 1420 · Consolação, São Paulo',
   deliveryFee: 7.9,
+  estimatedPrepTime: '20–30 min',
   estimatedTime: '30–40 min',
 };
 
@@ -132,7 +151,7 @@ export const DEFAULT_MENU_ITEMS: MenuItem[] = [
       'Dois smash burgers suculentos, cheddar derretido, bacon fatiado, cebola caramelizada lentamente no shoyu e rúcula no pão brioche.',
     price: 38.9,
     category: 'burgers',
-    imageUrl: '/src/assets/images/hero_smash_burger_1795947539119.jpg',
+    imageUrl: '/src/assets/images/burger_melt_caramelizado_1795952615665.jpg',
     available: true,
     featured: false,
     prepTimeMinutes: 16,
@@ -206,7 +225,7 @@ export const DEFAULT_MENU_ITEMS: MenuItem[] = [
       'Água com gás bem gelada, xarope natural de limão siciliano, rodelas frescas e folhas de hortelã (400ml).',
     price: 13.9,
     category: 'bebidas',
-    imageUrl: '',
+    imageUrl: '/src/assets/images/soda_limao_siciliano_1795952615433.jpg',
     available: true,
     featured: false,
     prepTimeMinutes: 3,
@@ -223,7 +242,7 @@ export const DEFAULT_MENU_ITEMS: MenuItem[] = [
       'Coca-Cola, Coca-Cola Zero ou Guaraná Antarctica trincando de gelado. Informe o sabor nas observações.',
     price: 7.5,
     category: 'bebidas',
-    imageUrl: '',
+    imageUrl: '/src/assets/images/refrigerante_lata_gelado_1795952615954.jpg',
     available: true,
     featured: false,
     prepTimeMinutes: 1,
@@ -237,7 +256,7 @@ export const DEFAULT_MENU_ITEMS: MenuItem[] = [
       'Brownie de chocolate 70% assado na casa com casquinha crocante, servido morno com colherada de doce de leite cremoso.',
     price: 18.9,
     category: 'sobremesas',
-    imageUrl: '',
+    imageUrl: '/src/assets/images/brownie_doce_leite_1795952615923.jpg',
     available: true,
     featured: false,
     prepTimeMinutes: 6,

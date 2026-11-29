@@ -18,6 +18,7 @@ import {
   DEFAULT_MENU_CATEGORIES,
   DEFAULT_MENU_ITEMS,
   DEFAULT_STORE_CONFIG,
+  HERO_IMAGE_PATH,
 } from '../data/seedMenu';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
@@ -28,6 +29,7 @@ import type {
   Order,
   OrderStatus,
   StoreConfig,
+  TrackedOrder,
 } from '../types';
 
 function normalizeOptions(raw: unknown): MenuItemOption[] {
@@ -254,7 +256,15 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
   };
 
   try {
-    await setDoc(doc(db, 'orders', orderId), payload);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'orders', orderId), payload);
+    batch.set(doc(db, 'orderTracking', orderId), {
+      orderNumber: payload.orderNumber,
+      status: 'novo',
+      deliveryType: payload.deliveryType,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
     return {
       ...payload,
       id: orderId,
@@ -269,15 +279,36 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
 export async function updateOrderStatus(
   orderId: string,
   status: OrderStatus,
-  whatsappSent = true
+  whatsappSent = true,
+  trackingMeta?: { orderNumber: string; deliveryType: Order['deliveryType'] }
 ): Promise<void> {
   const path = `orders/${orderId}`;
   try {
-    await updateDoc(doc(db, 'orders', orderId), {
+    const trackingRef = doc(db, 'orderTracking', orderId);
+    const trackingSnap = await getDoc(trackingRef);
+    const batch = writeBatch(db);
+
+    batch.update(doc(db, 'orders', orderId), {
       status,
       whatsappSent,
       updatedAt: serverTimestamp(),
     });
+
+    if (trackingSnap.exists()) {
+      batch.update(trackingRef, {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (trackingMeta) {
+      batch.set(trackingRef, {
+        orderNumber: trackingMeta.orderNumber.trim().slice(0, 20),
+        status,
+        deliveryType: trackingMeta.deliveryType,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -286,10 +317,44 @@ export async function updateOrderStatus(
 export async function deleteOrder(orderId: string): Promise<void> {
   const path = `orders/${orderId}`;
   try {
-    await deleteDoc(doc(db, 'orders', orderId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'orders', orderId));
+    batch.delete(doc(db, 'orderTracking', orderId));
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export function subscribeOrderTracking(
+  orderId: string,
+  onData: (tracking: Omit<TrackedOrder, 'id' | 'createdAtMs'> | null) => void
+): Unsubscribe {
+  const path = `orderTracking/${orderId}`;
+  return onSnapshot(
+    doc(db, 'orderTracking', orderId),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as {
+        orderNumber: string;
+        status: OrderStatus;
+        deliveryType: Order['deliveryType'];
+        updatedAt?: unknown;
+      };
+      onData({
+        orderNumber: data.orderNumber,
+        status: data.status,
+        deliveryType: data.deliveryType,
+        updatedAt: data.updatedAt,
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
 }
 
 function slugifyCategoryId(name: string): string {
@@ -357,7 +422,7 @@ export async function saveMenuItem(
     description: input.description.trim().slice(0, 280),
     price: Number(input.price.toFixed(2)),
     category: cleanCategory,
-    imageUrl: input.imageUrl.trim().slice(0, 300),
+    imageUrl: input.imageUrl.trim().slice(0, 200000),
     available: Boolean(input.available),
     featured: Boolean(input.featured),
     prepTimeMinutes: Math.max(1, Math.min(180, Math.round(input.prepTimeMinutes))),
@@ -385,14 +450,32 @@ export async function deleteMenuItem(itemId: string): Promise<void> {
 export async function saveStoreConfig(config: StoreConfig): Promise<void> {
   const path = 'storeConfig/main';
   const digits = config.whatsappNumber.replace(/\D/g, '').slice(0, 15);
+  const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const openTime =
+    config.openTime && timePattern.test(config.openTime.trim())
+      ? config.openTime.trim()
+      : DEFAULT_STORE_CONFIG.openTime || '18:00';
+  const closeTime =
+    config.closeTime && timePattern.test(config.closeTime.trim())
+      ? config.closeTime.trim()
+      : DEFAULT_STORE_CONFIG.closeTime || '23:30';
+
+  const rawPrepTime = config.estimatedPrepTime?.trim() || '';
+  const estimatedPrepTime = (
+    rawPrepTime.length >= 2 ? rawPrepTime : DEFAULT_STORE_CONFIG.estimatedPrepTime || '20–30 min'
+  ).slice(0, 50);
+
   const payload = {
     storeName: config.storeName.trim().slice(0, 80),
     tagline: config.tagline.trim().slice(0, 140),
     whatsappNumber: digits,
     isOpen: Boolean(config.isOpen),
     openingHours: config.openingHours.trim().slice(0, 100),
+    openTime,
+    closeTime,
     address: config.address.trim().slice(0, 180),
     deliveryFee: Math.max(0, Math.min(200, Number(config.deliveryFee.toFixed(2)))),
+    estimatedPrepTime,
     estimatedTime: config.estimatedTime.trim().slice(0, 50),
     updatedAt: serverTimestamp(),
   };
@@ -439,6 +522,46 @@ export async function seedInitialDataIfEmpty(): Promise<void> {
         });
       }
       await batch.commit();
+    } else {
+      const migrationKey = 'brasa_pao_seed_photos_v2';
+      let alreadyMigrated = false;
+      try {
+        alreadyMigrated = window.localStorage.getItem(migrationKey) === '1';
+      } catch {
+        alreadyMigrated = false;
+      }
+
+      if (!alreadyMigrated) {
+        const defaultById = new Map(DEFAULT_MENU_ITEMS.map((item) => [item.id, item]));
+        const updateBatch = writeBatch(db);
+        let hasUpdates = false;
+
+        for (const docSnap of menuSnap.docs) {
+          const def = defaultById.get(docSnap.id);
+          if (!def || !def.imageUrl) continue;
+          const currentImg = (docSnap.data() as Partial<MenuItem>).imageUrl ?? '';
+          const shouldUpgrade =
+            currentImg === '' ||
+            (docSnap.id === 'burger-cebola-caramelizada' && currentImg === HERO_IMAGE_PATH);
+
+          if (shouldUpgrade) {
+            updateBatch.update(doc(db, 'menuItems', docSnap.id), {
+              imageUrl: def.imageUrl,
+              updatedAt: serverTimestamp(),
+            });
+            hasUpdates = true;
+          }
+        }
+
+        if (hasUpdates) {
+          await updateBatch.commit();
+        }
+        try {
+          window.localStorage.setItem(migrationKey, '1');
+        } catch {
+          // Ignore storage errors
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'storeConfig/main');

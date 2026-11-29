@@ -52,6 +52,10 @@ export function buildOrderWhatsAppMessage(order: Order, store: StoreConfig): str
   } else {
     lines.push(`*Local de retirada:* ${store.address}`);
   }
+  const prepTime = store.estimatedPrepTime?.trim() || store.estimatedTime;
+  if (prepTime) {
+    lines.push(`*Preparo estimado:* ${prepTime}`);
+  }
 
   lines.push(``);
   lines.push(`*Itens do pedido:*`);
@@ -98,6 +102,10 @@ export function buildCustomerStatusWhatsAppUrl(order: Order, store: StoreConfig)
   const statusText: Record<Order['status'], string> = {
     novo: `recebemos seu pedido #${order.orderNumber} na ${store.storeName}! Em breve iniciaremos o preparo.`,
     preparando: `seu pedido #${order.orderNumber} na ${store.storeName} já está sendo preparado na chapa!`,
+    pronto:
+      order.deliveryType === 'pickup'
+        ? `seu pedido #${order.orderNumber} na ${store.storeName} está pronto para retirada no balcão!`
+        : `seu pedido #${order.orderNumber} na ${store.storeName} já está pronto na cozinha e logo sairá para entrega!`,
     saiu:
       order.deliveryType === 'delivery'
         ? `seu pedido #${order.orderNumber} na ${store.storeName} acabou de sair para entrega! Fique atento ao portão.`

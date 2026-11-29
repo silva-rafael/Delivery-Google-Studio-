@@ -2,29 +2,42 @@ import { signInWithPopup, signOut, type User } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
+  BarChart3,
   Bell,
   BellOff,
   CheckCircle2,
   ChefHat,
   Clock,
+  Download,
   ExternalLink,
   FolderKanban,
+  ImagePlus,
+  Link2,
   LogOut,
   MessageCircle,
   Pencil,
   Plus,
+  Printer,
   Search,
   Settings,
   ShieldCheck,
   ShoppingBag,
   Trash2,
   Truck,
+  Upload,
   UtensilsCrossed,
   Volume2,
   X,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import { GALLERY_IMAGES, getCategoryName } from '../data/seedMenu';
 import { auth, BOOTSTRAPPED_ADMIN_EMAIL, db, googleProvider } from '../firebase';
 import {
@@ -58,6 +71,11 @@ import {
   formatPhoneDisplay,
   sanitizePhoneDigits,
 } from '../utils/whatsapp';
+import { getEffectiveOperatingHours, isWithinOperatingHours } from '../utils/storeHours';
+import { downloadOrdersCsv } from '../utils/exportOrdersCsv';
+import { processProductImageFile } from '../utils/imageUpload';
+import { AdminAnalyticsSection } from './AdminAnalyticsSection';
+import { KitchenTicketModal } from './KitchenTicketModal';
 import { ProductVisual } from './ProductVisual';
 
 interface AdminPanelProps {
@@ -67,7 +85,7 @@ interface AdminPanelProps {
   onBackToStore: () => void;
 }
 
-type AdminTab = 'pedidos' | 'cardapio' | 'config';
+type AdminTab = 'pedidos' | 'relatorios' | 'cardapio' | 'config';
 
 const ORDER_STATUS_META: Record<
   OrderStatus,
@@ -84,6 +102,12 @@ const ORDER_STATUS_META: Record<
     bg: 'bg-amber-50',
     text: 'text-amber-800',
     border: 'border-amber-200',
+  },
+  pronto: {
+    label: 'Pronto',
+    bg: 'bg-teal-50',
+    text: 'text-teal-800',
+    border: 'border-teal-200',
   },
   saiu: {
     label: 'Saiu p/ Entrega',
@@ -171,6 +195,7 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
   const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [printingOrder, setPrintingOrder] = useState<Order | null>(null);
 
   // Category modal & management state
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
@@ -199,15 +224,27 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
   const [newOptPrice, setNewOptPrice] = useState('0');
   const [savingItem, setSavingItem] = useState(false);
   const [itemFormError, setItemFormError] = useState('');
+  const [imageUploading, setImageUploading] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState('');
+  const [imageUploadMeta, setImageUploadMeta] = useState('');
+  const [isDragOverImage, setIsDragOverImage] = useState(false);
+  const [showCustomImageUrlInput, setShowCustomImageUrlInput] = useState(false);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
 
   // Store config form state
+  const initialHours = getEffectiveOperatingHours(store);
   const [cfgName, setCfgName] = useState(store.storeName);
   const [cfgTagline, setCfgTagline] = useState(store.tagline);
   const [cfgWhatsapp, setCfgWhatsapp] = useState(store.whatsappNumber);
   const [cfgIsOpen, setCfgIsOpen] = useState(store.isOpen);
   const [cfgHours, setCfgHours] = useState(store.openingHours);
+  const [cfgOpenTime, setCfgOpenTime] = useState(initialHours.openTime);
+  const [cfgCloseTime, setCfgCloseTime] = useState(initialHours.closeTime);
   const [cfgAddress, setCfgAddress] = useState(store.address);
   const [cfgDeliveryFee, setCfgDeliveryFee] = useState(String(store.deliveryFee));
+  const [cfgEstimatedPrepTime, setCfgEstimatedPrepTime] = useState(
+    store.estimatedPrepTime?.trim() || '20–30 min'
+  );
   const [cfgEstimatedTime, setCfgEstimatedTime] = useState(store.estimatedTime);
   const [savingConfig, setSavingConfig] = useState(false);
   const [configSavedNotice, setConfigSavedNotice] = useState('');
@@ -219,13 +256,17 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
   const [adminAddMsg, setAdminAddMsg] = useState('');
 
   useEffect(() => {
+    const resolved = getEffectiveOperatingHours(store);
     setCfgName(store.storeName);
     setCfgTagline(store.tagline);
     setCfgWhatsapp(store.whatsappNumber);
     setCfgIsOpen(store.isOpen);
     setCfgHours(store.openingHours);
+    setCfgOpenTime(resolved.openTime);
+    setCfgCloseTime(resolved.closeTime);
     setCfgAddress(store.address);
     setCfgDeliveryFee(String(store.deliveryFee));
+    setCfgEstimatedPrepTime(store.estimatedPrepTime?.trim() || '20–30 min');
     setCfgEstimatedTime(store.estimatedTime);
   }, [store]);
 
@@ -410,6 +451,10 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
     setNewOptLabel('');
     setNewOptPrice('0');
     setItemFormError('');
+    setImageUploadError('');
+    setImageUploadMeta('');
+    setIsDragOverImage(false);
+    setShowCustomImageUrlInput(false);
     setIsItemModalOpen(true);
   };
 
@@ -428,7 +473,53 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
     setNewOptLabel('');
     setNewOptPrice('0');
     setItemFormError('');
+    setImageUploadError('');
+    setImageUploadMeta(
+      item.imageUrl.startsWith('data:image/')
+        ? 'Foto enviada salva no produto'
+        : ''
+    );
+    setIsDragOverImage(false);
+    setShowCustomImageUrlInput(
+      Boolean(
+        item.imageUrl &&
+          !item.imageUrl.startsWith('data:image/') &&
+          !GALLERY_IMAGES.some((g) => g.path === item.imageUrl)
+      )
+    );
     setIsItemModalOpen(true);
+  };
+
+  const handleImageFileSelection = async (file: File | undefined) => {
+    if (!file) return;
+    setImageUploadError('');
+    setImageUploading(true);
+    try {
+      const processed = await processProductImageFile(file);
+      setItemImageUrl(processed.dataUrl);
+      setImageUploadMeta(
+        `${processed.width}×${processed.height} px · ${processed.sizeKb} KB`
+      );
+      setShowCustomImageUrlInput(false);
+    } catch (err) {
+      setImageUploadError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível processar a foto selecionada.'
+      );
+    } finally {
+      setImageUploading(false);
+      if (imageFileInputRef.current) {
+        imageFileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleImageDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragOverImage(false);
+    const file = e.dataTransfer.files?.[0];
+    void handleImageFileSelection(file);
   };
 
   const handleAddOptionToItem = (label: string, priceValue: number) => {
@@ -465,6 +556,10 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
     }
     if (!Number.isFinite(parsedPrice) || parsedPrice <= 0 || parsedPrice > 5000) {
       setItemFormError('Informe um preço válido maior que zero.');
+      return;
+    }
+    if (itemImageUrl.trim().length > 200000) {
+      setItemFormError('A imagem excede o limite suportado. Envie uma foto menor.');
       return;
     }
 
@@ -513,6 +608,19 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
       setConfigSavedNotice('Informe um WhatsApp válido com DDI e DDD (ex.: 5511999999999).');
       return;
     }
+    const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+    if (!timeRegex.test(cfgOpenTime) || !timeRegex.test(cfgCloseTime)) {
+      setConfigSavedNotice('Informe horários válidos de abertura e fechamento (HH:MM).');
+      return;
+    }
+    if (cfgEstimatedPrepTime.trim().length < 2) {
+      setConfigSavedNotice('Informe o tempo estimado de preparo (ex.: 20–30 min).');
+      return;
+    }
+    if (cfgEstimatedTime.trim().length < 2) {
+      setConfigSavedNotice('Informe o tempo médio de entrega (ex.: 30–40 min).');
+      return;
+    }
     setSavingConfig(true);
     try {
       await saveStoreConfig({
@@ -521,8 +629,11 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
         whatsappNumber: digits,
         isOpen: cfgIsOpen,
         openingHours: cfgHours.trim(),
+        openTime: cfgOpenTime,
+        closeTime: cfgCloseTime,
         address: cfgAddress.trim(),
         deliveryFee: Math.max(0, Number(cfgDeliveryFee.replace(',', '.')) || 0),
+        estimatedPrepTime: cfgEstimatedPrepTime.trim(),
         estimatedTime: cfgEstimatedTime.trim(),
       });
       setConfigSavedNotice('Configurações atualizadas e publicadas no cardápio.');
@@ -668,7 +779,12 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
   }
 
   return (
-    <div className="min-h-screen bg-zinc-50 text-zinc-900 flex flex-col lg:flex-row">
+    <>
+      <div
+        className={`min-h-screen bg-zinc-50 text-zinc-900 flex flex-col lg:flex-row ${
+          printingOrder ? 'print:hidden' : ''
+        }`}
+      >
       {/* Sidebar (240px desktop) */}
       <aside className="w-full lg:w-60 bg-white border-b lg:border-b-0 lg:border-r border-zinc-200 shrink-0 flex flex-col">
         <div className="h-16 px-5 border-b border-zinc-200 flex items-center justify-between gap-3">
@@ -709,6 +825,19 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                 {kpiStats.waitingCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('relatorios')}
+            className={`h-10 px-3.5 rounded-lg text-sm font-semibold inline-flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'relatorios'
+                ? 'bg-zinc-900 text-white'
+                : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>Relatórios</span>
           </button>
 
           <button
@@ -771,9 +900,11 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
             <span className="font-semibold text-zinc-900">
               {activeTab === 'pedidos'
                 ? 'Fila de Pedidos'
-                : activeTab === 'cardapio'
-                  ? 'Categorias e Itens'
-                  : 'Configurações & WhatsApp'}
+                : activeTab === 'relatorios'
+                  ? 'Relatórios e Desempenho'
+                  : activeTab === 'cardapio'
+                    ? 'Categorias e Itens'
+                    : 'Configurações & WhatsApp'}
             </span>
           </div>
 
@@ -796,6 +927,23 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                 </>
               )}
             </button>
+
+            {activeTab === 'pedidos' && (
+              <button
+                type="button"
+                onClick={() => downloadOrdersCsv(filteredOrders, store.storeName)}
+                disabled={filteredOrders.length === 0}
+                title={
+                  filteredOrders.length === 0
+                    ? 'Nenhum pedido para exportar'
+                    : `Exportar ${filteredOrders.length} pedido(s) em CSV`
+                }
+                className="h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-200 disabled:text-zinc-500 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Exportar CSV</span>
+              </button>
+            )}
 
             {activeTab === 'cardapio' && (
               <>
@@ -875,6 +1023,7 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                       { id: 'todos', label: 'Todos' },
                       { id: 'novo', label: 'Novos' },
                       { id: 'preparando', label: 'Em Preparo' },
+                      { id: 'pronto', label: 'Prontos' },
                       { id: 'saiu', label: 'Saiu p/ Entrega' },
                       { id: 'concluido', label: 'Concluídos' },
                       { id: 'cancelado', label: 'Cancelados' },
@@ -1018,7 +1167,12 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                             {order.status === 'novo' && (
                               <button
                                 type="button"
-                                onClick={() => void updateOrderStatus(order.id, 'preparando')}
+                                onClick={() =>
+                                  void updateOrderStatus(order.id, 'preparando', true, {
+                                    orderNumber: order.orderNumber,
+                                    deliveryType: order.deliveryType,
+                                  })
+                                }
                                 className="h-9 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                               >
                                 <ChefHat className="w-3.5 h-3.5" />
@@ -1028,21 +1182,49 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                             {order.status === 'preparando' && (
                               <button
                                 type="button"
-                                onClick={() => void updateOrderStatus(order.id, 'saiu')}
-                                className="h-9 px-3.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                                onClick={() =>
+                                  void updateOrderStatus(order.id, 'pronto', true, {
+                                    orderNumber: order.orderNumber,
+                                    deliveryType: order.deliveryType,
+                                  })
+                                }
+                                className="h-9 px-3.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                               >
-                                <Truck className="w-3.5 h-3.5" />
+                                <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>
-                                  {order.deliveryType === 'delivery'
-                                    ? 'Saiu para Entrega'
-                                    : 'Pronto para Retirada'}
+                                  {order.deliveryType === 'pickup'
+                                    ? 'Pronto para Retirada'
+                                    : 'Marcar como Pronto'}
                                 </span>
                               </button>
                             )}
-                            {(order.status === 'preparando' || order.status === 'saiu') && (
+                            {(order.status === 'preparando' || order.status === 'pronto') &&
+                              order.deliveryType === 'delivery' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void updateOrderStatus(order.id, 'saiu', true, {
+                                      orderNumber: order.orderNumber,
+                                      deliveryType: order.deliveryType,
+                                    })
+                                  }
+                                  className="h-9 px-3.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                                >
+                                  <Truck className="w-3.5 h-3.5" />
+                                  <span>Saiu para Entrega</span>
+                                </button>
+                              )}
+                            {(order.status === 'preparando' ||
+                              order.status === 'pronto' ||
+                              order.status === 'saiu') && (
                               <button
                                 type="button"
-                                onClick={() => void updateOrderStatus(order.id, 'concluido')}
+                                onClick={() =>
+                                  void updateOrderStatus(order.id, 'concluido', true, {
+                                    orderNumber: order.orderNumber,
+                                    deliveryType: order.deliveryType,
+                                  })
+                                }
                                 className="h-9 px-3.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1052,7 +1234,12 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                             {order.status !== 'cancelado' && order.status !== 'concluido' && (
                               <button
                                 type="button"
-                                onClick={() => void updateOrderStatus(order.id, 'cancelado')}
+                                onClick={() =>
+                                  void updateOrderStatus(order.id, 'cancelado', true, {
+                                    orderNumber: order.orderNumber,
+                                    deliveryType: order.deliveryType,
+                                  })
+                                }
                                 className="h-9 px-3 rounded-lg border border-zinc-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-medium text-zinc-600 inline-flex items-center gap-1.5"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
@@ -1061,12 +1248,21 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                             )}
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPrintingOrder(order)}
+                              className="h-9 px-3.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>Imprimir Tíquete</span>
+                            </button>
+
                             <a
                               href={buildCustomerStatusWhatsAppUrl(order, store)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="h-9 px-3.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                              className="h-9 px-3.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
                               <span>Avisar Cliente no WhatsApp</span>
@@ -1113,7 +1309,16 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
             </div>
           )}
 
-          {/* TAB 2: CARDÁPIO E CATEGORIAS */}
+          {/* TAB 2: RELATÓRIOS (RECHARTS) */}
+          {activeTab === 'relatorios' && (
+            <AdminAnalyticsSection
+              orders={orders}
+              loading={dataLoading}
+              onGoToOrders={() => setActiveTab('pedidos')}
+            />
+          )}
+
+          {/* TAB 3: CARDÁPIO E CATEGORIAS */}
           {activeTab === 'cardapio' && (
             <div className="space-y-6">
               {/* Categories overview strip */}
@@ -1452,21 +1657,75 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="cfg-hours">
-                      Horário
-                    </label>
-                    <input
-                      id="cfg-hours"
-                      type="text"
-                      required
-                      maxLength={100}
-                      value={cfgHours}
-                      onChange={(e) => setCfgHours(e.target.value)}
-                      className="w-full h-10 rounded-lg border border-zinc-200 px-3 text-sm focus:border-zinc-900 focus:outline-hidden"
-                    />
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-zinc-900">
+                      Horário de Funcionamento
+                    </span>
+                    <span
+                      className={`text-xs font-semibold ${
+                        cfgIsOpen && isWithinOperatingHours(cfgOpenTime, cfgCloseTime)
+                          ? 'text-emerald-700'
+                          : 'text-red-700'
+                      }`}
+                    >
+                      {!cfgIsOpen
+                        ? 'Fechado manualmente'
+                        : isWithinOperatingHours(cfgOpenTime, cfgCloseTime)
+                          ? 'Aberto no horário atual'
+                          : 'Fechado no horário atual'}
+                    </span>
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="cfg-open-time">
+                        Abertura
+                      </label>
+                      <input
+                        id="cfg-open-time"
+                        type="time"
+                        required
+                        value={cfgOpenTime}
+                        onChange={(e) => setCfgOpenTime(e.target.value)}
+                        className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-3 font-mono text-sm focus:border-zinc-900 focus:outline-hidden"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="cfg-close-time">
+                        Fechamento
+                      </label>
+                      <input
+                        id="cfg-close-time"
+                        type="time"
+                        required
+                        value={cfgCloseTime}
+                        onChange={(e) => setCfgCloseTime(e.target.value)}
+                        className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-3 font-mono text-sm focus:border-zinc-900 focus:outline-hidden"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="cfg-hours">
+                        Texto exibido na vitrine
+                      </label>
+                      <input
+                        id="cfg-hours"
+                        type="text"
+                        required
+                        maxLength={100}
+                        value={cfgHours}
+                        onChange={(e) => setCfgHours(e.target.value)}
+                        placeholder="Ter a Dom · 18:00 às 23:30"
+                        className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-3 text-sm focus:border-zinc-900 focus:outline-hidden"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-zinc-500">
+                    Fora do intervalo entre {cfgOpenTime} e {cfgCloseTime}, o botão de finalizar pedido é desabilitado automaticamente e o cardápio exibe aviso de &ldquo;Fechado&rdquo;.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="cfg-fee">
                       Taxa de entrega (R$)
@@ -1481,16 +1740,34 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                     />
                   </div>
                   <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="cfg-prep-time">
+                      Tempo estimado de preparo
+                    </label>
+                    <input
+                      id="cfg-prep-time"
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={50}
+                      value={cfgEstimatedPrepTime}
+                      onChange={(e) => setCfgEstimatedPrepTime(e.target.value)}
+                      placeholder="Ex.: 20–30 min"
+                      className="w-full h-10 rounded-lg border border-zinc-200 px-3 text-sm focus:border-zinc-900 focus:outline-hidden"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="cfg-eta">
-                      Tempo médio
+                      Tempo médio de entrega
                     </label>
                     <input
                       id="cfg-eta"
                       type="text"
                       required
+                      minLength={2}
                       maxLength={50}
                       value={cfgEstimatedTime}
                       onChange={(e) => setCfgEstimatedTime(e.target.value)}
+                      placeholder="Ex.: 30–40 min"
                       className="w-full h-10 rounded-lg border border-zinc-200 px-3 text-sm focus:border-zinc-900 focus:outline-hidden"
                     />
                   </div>
@@ -1795,23 +2072,165 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="mi-img">
-                  Imagem do produto
-                </label>
-                <select
-                  id="mi-img"
-                  value={itemImageUrl}
-                  onChange={(e) => setItemImageUrl(e.target.value)}
-                  className="w-full h-10 rounded-lg border border-zinc-200 px-3 text-sm bg-white focus:border-zinc-900 focus:outline-hidden"
-                >
-                  {GALLERY_IMAGES.map((g) => (
-                    <option key={g.path} value={g.path}>
-                      Foto: {g.label}
-                    </option>
-                  ))}
-                  <option value="">Cartão Tipográfico (sem foto — bebidas/extras)</option>
-                </select>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-zinc-700" htmlFor="mi-img-upload">
+                    Foto real do produto
+                  </label>
+                  {imageUploadMeta && (
+                    <span className="text-xs font-mono text-emerald-700 tabular-nums">
+                      {imageUploadMeta}
+                    </span>
+                  )}
+                </div>
+
+                <input
+                  ref={imageFileInputRef}
+                  id="mi-img-upload"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/avif,image/gif"
+                  onChange={(e) => void handleImageFileSelection(e.target.files?.[0])}
+                  className="sr-only"
+                />
+
+                <div className="flex flex-col sm:flex-row gap-3 items-stretch">
+                  <ProductVisual
+                    imageUrl={itemImageUrl}
+                    name={itemName.trim() || 'Prévia do item'}
+                    category={itemCategory}
+                    categoryLabel={getCategoryName(itemCategory, categories)}
+                    className="w-full sm:w-44 aspect-[4/3] rounded-xl border border-zinc-200 shrink-0"
+                  />
+
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragOverImage(true);
+                    }}
+                    onDragLeave={() => setIsDragOverImage(false)}
+                    onDrop={handleImageDrop}
+                    className={`flex-1 rounded-xl border border-dashed p-3.5 flex flex-col justify-between gap-3 transition-colors ${
+                      isDragOverImage
+                        ? 'border-orange-500 bg-orange-50/70'
+                        : 'border-zinc-300 bg-zinc-50/70'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <p className="text-xs font-semibold text-zinc-800 flex items-center gap-1.5">
+                        <ImagePlus className="w-4 h-4 text-orange-600 shrink-0" />
+                        <span>
+                          {imageUploading
+                            ? 'Otimizando imagem...'
+                            : 'Envie uma foto real ou arraste aqui'}
+                        </span>
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        JPG, PNG ou WebP. Redimensionada automaticamente para carregamento rápido no cardápio.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={imageUploading}
+                        onClick={() => imageFileInputRef.current?.click()}
+                        className="h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{imageUploading ? 'Processando...' : 'Escolher Foto'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomImageUrlInput((v) => !v)}
+                        className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                          showCustomImageUrlInput
+                            ? 'border-zinc-900 bg-zinc-900 text-white'
+                            : 'border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700'
+                        }`}
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>URL</span>
+                      </button>
+
+                      {itemImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemImageUrl('');
+                            setImageUploadMeta('');
+                            setImageUploadError('');
+                          }}
+                          className="h-8 px-2.5 rounded-lg border border-zinc-200 bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-zinc-600 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          Remover Foto
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {imageUploadError && (
+                  <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    {imageUploadError}
+                  </p>
+                )}
+
+                {showCustomImageUrlInput && (
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-700 mb-1" htmlFor="mi-img-url">
+                      URL da imagem (opcional)
+                    </label>
+                    <input
+                      id="mi-img-url"
+                      type="text"
+                      value={itemImageUrl.startsWith('data:image/') ? '' : itemImageUrl}
+                      onChange={(e) => {
+                        setItemImageUrl(e.target.value);
+                        setImageUploadMeta('');
+                        setImageUploadError('');
+                      }}
+                      placeholder="https://... ou /src/assets/images/..."
+                      className="w-full h-9 rounded-lg border border-zinc-200 px-3 text-xs font-mono focus:border-zinc-900 focus:outline-hidden"
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-zinc-500">
+                    Ou selecione uma foto pronta da casa:
+                  </p>
+                  <div className="grid grid-cols-5 gap-2">
+                    {GALLERY_IMAGES.map((g) => {
+                      const isSelected = itemImageUrl === g.path;
+                      return (
+                        <button
+                          key={g.path}
+                          type="button"
+                          title={g.label}
+                          onClick={() => {
+                            setItemImageUrl(g.path);
+                            setImageUploadMeta('');
+                            setImageUploadError('');
+                            setShowCustomImageUrlInput(false);
+                          }}
+                          className={`group relative aspect-[4/3] rounded-lg overflow-hidden border transition-all ${
+                            isSelected
+                              ? 'border-orange-600 ring-2 ring-orange-600/30'
+                              : 'border-zinc-200 hover:border-zinc-400'
+                          }`}
+                        >
+                          <img
+                            src={g.path}
+                            alt={g.label}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1985,6 +2404,15 @@ export function AdminPanel({ user, authReady, store, onBackToStore }: AdminPanel
           </div>
         </div>
       )}
-    </div>
+      </div>
+
+      {printingOrder && (
+        <KitchenTicketModal
+          order={printingOrder}
+          store={store}
+          onClose={() => setPrintingOrder(null)}
+        />
+      )}
+    </>
   );
 }
