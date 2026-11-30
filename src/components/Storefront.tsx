@@ -161,6 +161,40 @@ export function Storefront({
     return sum + (entry.item.price + optsDelta) * entry.quantity;
   }, 0);
 
+  const [cartPulseSeq, setCartPulseSeq] = useState(0);
+  const [isCartHighlighted, setIsCartHighlighted] = useState(false);
+  const prevTotalItemsRef = useRef(totalItemsInBag);
+  const cartHighlightTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (totalItemsInBag > prevTotalItemsRef.current) {
+      setCartPulseSeq((seq) => seq + 1);
+      setIsCartHighlighted(true);
+      if (cartHighlightTimerRef.current !== undefined) {
+        window.clearTimeout(cartHighlightTimerRef.current);
+      }
+      cartHighlightTimerRef.current = window.setTimeout(() => {
+        setIsCartHighlighted(false);
+        cartHighlightTimerRef.current = undefined;
+      }, 460);
+    } else if (totalItemsInBag < prevTotalItemsRef.current) {
+      if (cartHighlightTimerRef.current !== undefined) {
+        window.clearTimeout(cartHighlightTimerRef.current);
+        cartHighlightTimerRef.current = undefined;
+      }
+      setIsCartHighlighted(false);
+    }
+    prevTotalItemsRef.current = totalItemsInBag;
+  }, [totalItemsInBag]);
+
+  useEffect(() => {
+    return () => {
+      if (cartHighlightTimerRef.current !== undefined) {
+        window.clearTimeout(cartHighlightTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleQuickAddOrCustomize = (item: MenuItem) => {
     if (item.options && item.options.length > 0) {
       setIsSearchFocused(false);
@@ -353,12 +387,30 @@ export function Storefront({
             <button
               type="button"
               onClick={onOpenCart}
-              className="h-10 px-4 rounded-lg bg-zinc-900 dark:bg-orange-600 hover:bg-zinc-800 dark:hover:bg-orange-500 text-white text-sm font-semibold inline-flex items-center gap-2.5 transition-colors whitespace-nowrap shrink-0"
+              className={`relative h-10 px-4 rounded-lg text-white text-sm font-semibold inline-flex items-center gap-2.5 transition-all duration-200 whitespace-nowrap shrink-0 ${
+                isCartHighlighted
+                  ? 'bg-orange-600 dark:bg-orange-500 scale-[1.03]'
+                  : 'bg-zinc-900 dark:bg-orange-600 hover:bg-zinc-800 dark:hover:bg-orange-500'
+              }`}
             >
-              <ShoppingBag className="w-4 h-4" />
+              {cartPulseSeq > 0 && (
+                <span
+                  key={`cart-ring-${cartPulseSeq}`}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-lg border-2 border-orange-500 dark:border-orange-300 animate-cart-ring"
+                />
+              )}
+              <span
+                key={`cart-icon-${cartPulseSeq}`}
+                className={`inline-flex items-center justify-center ${
+                  cartPulseSeq > 0 ? 'animate-cart-pop' : ''
+                }`}
+              >
+                <ShoppingBag className="w-4 h-4" />
+              </span>
               <span>Sacola</span>
               {totalItemsInBag > 0 && (
-                <span className="font-mono text-xs tabular-nums text-orange-300 dark:text-orange-100">
+                <span className="font-mono text-xs tabular-nums text-orange-200 dark:text-orange-100">
                   {totalItemsInBag} · {formatBRL(bagSubtotal)}
                 </span>
               )}
